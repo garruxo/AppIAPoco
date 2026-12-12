@@ -59,7 +59,7 @@ jobs:
       - name: Comprobar paquete y firma
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
-          for v in '' -dotprod -i8mm; do unzip -l "$APK" | grep "lib/arm64-v8a/libllama-server$v.so"; done
+          for v in '' -dotprod -i8mm -opencl; do unzip -l "$APK" | grep "lib/arm64-v8a/libllama-server$v.so"; done
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
           cp "$APK" AppIAPoco-arm64.apk
           sha256sum AppIAPoco-arm64.apk > SHA256SUMS.txt

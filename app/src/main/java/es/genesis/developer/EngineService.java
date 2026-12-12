@@ -41,7 +41,7 @@ public class EngineService extends Service {
   if(process!=null&&process.isAlive()||"Cargando modelo…".equals(status))return START_NOT_STICKY;
   final long g=++generation;
   final String path=intent.getStringExtra("path"),mmproj=intent.getStringExtra("mmproj");
-  final int ctx=intent.getIntExtra("context",4096),threads=intent.getIntExtra("threads",4);
+  final int ctx=intent.getIntExtra("context",4096),threads=intent.getIntExtra("threads",4),gpu=intent.getIntExtra("gpu",0);
   status="Cargando modelo…";
   new Thread(()->{
    Process p=null;
@@ -49,6 +49,7 @@ public class EngineService extends Service {
     // Motor optimizado para la CPU del móvil (i8mm > dotprod > básico); si una variante falla por instrucción ilegal, prueba la siguiente.
     String dir=getApplicationInfo().nativeLibraryDir;java.util.List<String> variants=new java.util.ArrayList<>();
     java.util.Set<String> f=cpuFeatures();
+    if(gpu>0)variants.add("-opencl");   // GPU Adreno (OpenCL) con las capas pedidas; el resto, en CPU
     if(f.contains("asimddp")&&f.contains("i8mm"))variants.add("-i8mm");
     if(f.contains("asimddp"))variants.add("-dotprod");
     variants.add("");
@@ -56,16 +57,20 @@ public class EngineService extends Service {
     for(String v:variants){
      File exe=new File(dir,"libllama-server"+v+".so");
      if(!exe.canExecute()){if(v.isEmpty())throw new IOException("Motor ARM64 no incluido o no ejecutable");continue;}
-     java.util.List<String> cmd=new java.util.ArrayList<>(java.util.Arrays.asList(exe.getAbsolutePath(),"-m",path,"--alias","qwen-local","--host","127.0.0.1","--port","18080","--api-key",key(this),"-c",String.valueOf(ctx),"-t",String.valueOf(threads),"--parallel","1","-ngl","0","--reasoning-format","none","--cache-reuse","256"));
+     java.util.List<String> cmd=new java.util.ArrayList<>(java.util.Arrays.asList(exe.getAbsolutePath(),"-m",path,"--alias","qwen-local","--host","127.0.0.1","--port","18080","--api-key",key(this),"-c",String.valueOf(ctx),"-t",String.valueOf(threads),"--parallel","1","-ngl",v.equals("-opencl")?String.valueOf(gpu):"0","--reasoning-format","none","--cache-reuse","256"));
      if(mmproj!=null){cmd.add("--mmproj");cmd.add(mmproj);}
-     p=new ProcessBuilder(cmd).redirectErrorStream(true).start();
-     String label=v.isEmpty()?"básico":v.substring(1);
+     ProcessBuilder pb=new ProcessBuilder(cmd).redirectErrorStream(true);
+     if(v.equals("-opencl"))pb.environment().put("LD_LIBRARY_PATH","/vendor/lib64:/system/vendor/lib64:/system/lib64");  // driver OpenCL del fabricante
+     p=pb.start();
+     String label=v.isEmpty()?"básico":v.equals("-opencl")?"GPU "+(gpu>=99?"completa":gpu+" capas")+" + CPU":v.substring(1);
      synchronized(this){if(g!=generation){p.destroyForcibly();return;}process=p;vision=mmproj!=null;engine=label;status="Motor "+label+" iniciado · cargando";}
      try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream()))){
       String line;while((line=r.readLine())!=null){if(g!=generation)break;if(line.toLowerCase(java.util.Locale.ROOT).contains("error"))status="Motor: "+line.substring(0,Math.min(180,line.length()));}
      }
      exit=p.waitFor();
-     if(g!=generation||(exit!=132&&exit!=4))break;   // 132 = SIGILL: la CPU no admite esta variante
+     if(g!=generation)break;
+     if(v.equals("-opencl")){status="GPU no disponible ("+exit+"), sigo con CPU";continue;}   // si la GPU falla, CPU
+     if(exit!=132&&exit!=4)break;   // 132 = SIGILL: la CPU no admite esta variante
     }
     if(g==generation)status="Motor finalizado ("+exit+")";
    }catch(Exception e){if(g==generation)status="Error: "+e.getMessage();}

@@ -47,7 +47,10 @@ public class MainActivity extends Activity {
  private LinearLayout root,chat,chips,chatArea;
  private ScrollView settingsScroll,chatScroll;
  private TextView info,state,keyText,modelState,visionState,status;
- private Spinner contexts,threads;
+ private Spinner contexts,threads,accel;
+ private static final int[] GPU_LAYERS={-1,0,16,99};   // -1 = automática (la mejor medida)
+ private static final String[] MODES={"CPU","GPU + CPU","GPU"};
+ private volatile boolean benching=false;
  private EditText input;
  private Button start,download,importBtn,stop,cancelDownload,downloadVision,importVision,sendBtn,attachBtn;
  private File modelDir;
@@ -124,6 +127,9 @@ public class MainActivity extends Activity {
   think.setOnCheckedChangeListener((v,c)->prefs().edit().putBoolean("thinking",c).apply());root.addView(think);
   Switch auto=new Switch(this);auto.setText("Iniciar la IA al abrir la app");auto.setTextColor(TEXT);auto.setChecked(prefs().getBoolean("autostart",true));auto.setPadding(0,dp(8),0,dp(8));
   auto.setOnCheckedChangeListener((v,c)->prefs().edit().putBoolean("autostart",c).apply());root.addView(auto);
+  root.addView(text("Aceleración (Adreno por OpenCL; si la GPU falla, sigue en CPU)",13,MUTED));
+  accel=choice(new String[]{"Automática (la más rápida medida)","Solo CPU","GPU + CPU (16 capas en GPU)","GPU al máximo"},0);
+  root.addView(button("Medir CPU vs GPU y elegir la más rápida (2-5 min)",this::benchmark));
   start=button("Iniciar IA local",this::startEngine);root.addView(start);
   stop=button("Detener IA",()->{stopService(new Intent(this,EngineService.class));ready=false;});root.addView(stop);
   state=text("",15,ACCENT);root.addView(state);
@@ -149,7 +155,7 @@ public class MainActivity extends Activity {
 
   welcome();loadChat();
   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},9);
-  contexts.setSelection(prefs().getInt("ctx",1));threads.setSelection(prefs().getInt("thr",Math.min(2,Math.max(0,Runtime.getRuntime().availableProcessors()/3-1))));
+  contexts.setSelection(prefs().getInt("ctx",1));accel.setSelection(prefs().getInt("accel",0));threads.setSelection(prefs().getInt("thr",Math.min(2,Math.max(0,Runtime.getRuntime().availableProcessors()/3-1))));
   boolean running=EngineService.process!=null&&EngineService.process.isAlive();
   if(prefs().getBoolean("autostart",true)&&gguf(model())&&!running&&!EngineService.status.equals("Cargando modelo…"))startEngine();
   showSettings(!gguf(model()));
@@ -218,11 +224,49 @@ public class MainActivity extends Activity {
   }).start();
  }
  private void startEngine(){
+  int a=GPU_LAYERS[accel.getSelectedItemPosition()];
+  startEngine(a>=0?a:GPU_LAYERS[1+prefs().getInt("bestMode",0)]);
+ }
+ private void startEngine(int gpu){
   if(!gguf(model())){toast("Instala un modelo primero");return;}ready=false;
-  prefs().edit().putInt("ctx",contexts.getSelectedItemPosition()).putInt("thr",threads.getSelectedItemPosition()).apply();
+  prefs().edit().putInt("ctx",contexts.getSelectedItemPosition()).putInt("thr",threads.getSelectedItemPosition()).putInt("accel",accel.getSelectedItemPosition()).apply();
   Intent i=new Intent(this,EngineService.class).putExtra("path",model().getAbsolutePath()).putExtra("context",Integer.parseInt(contexts.getSelectedItem().toString())).putExtra("threads",Integer.parseInt(threads.getSelectedItem().toString()));
   if(gguf(vision()))i.putExtra("mmproj",vision().getAbsolutePath());
+  i.putExtra("gpu",gpu);
   startForegroundService(i);
+ }
+ // Prueba real en este móvil: arranca cada modo, mide tokens/s y se queda con el más rápido.
+ private void benchmark(){
+  if(benching||chatBusy||!gguf(model())){toast("Necesitas el modelo instalado y la IA libre");return;}
+  benching=true;toast("Midiendo CPU y GPU… no uses la app mientras tanto");
+  new Thread(()->{
+   double[] tps=new double[3];int best=-1;
+   for(int m=0;m<3;m++){
+    final int mode=m;EngineService.status="Midiendo "+MODES[m]+"…";
+    runOnUiThread(()->stopService(new Intent(this,EngineService.class)));
+    for(int t=0;t<30&&EngineService.process!=null;t++)SystemClock.sleep(500);
+    SystemClock.sleep(2500);ready=false;
+    runOnUiThread(()->startEngine(GPU_LAYERS[1+mode]));
+    long end=SystemClock.uptimeMillis()+300000;tps[m]=-1;
+    while(SystemClock.uptimeMillis()<end){
+     SystemClock.sleep(2000);
+     if(EngineService.process==null&&!EngineService.status.startsWith("Cargando")&&!EngineService.status.startsWith("Midiendo"))break;
+     if(!ready)continue;
+     if(m>0&&!EngineService.engine.startsWith("GPU"))break;   // la GPU no arrancó: no cuenta
+     try{JSONArray msgs=new JSONArray().put(new JSONObject().put("role","user").put("content","Escribe en Python una función que sume dos números."));
+      JSONObject body=new JSONObject().put("model","qwen-local").put("messages",msgs).put("max_tokens",64).put("temperature",0).put("chat_template_kwargs",new JSONObject().put("enable_thinking",false));
+      JSONObject tm=request("POST","/v1/chat/completions",body,300000).optJSONObject("timings");if(tm!=null)tps[m]=tm.optDouble("predicted_per_second",-1);}catch(Exception ignored){}
+     break;
+    }
+    if(tps[m]>0&&(best<0||tps[m]>tps[best]))best=m;
+   }
+   int b=best<0?0:best;prefs().edit().putInt("bestMode",b).putInt("accel",0).apply();
+   StringBuilder rep=new StringBuilder();for(int m=0;m<3;m++)rep.append(MODES[m]).append(": ").append(tps[m]>0?String.format(Locale.US,"%.1f tok/s",tps[m]):"no disponible").append(m<2?" · ":"");
+   String msg="Más rápido: "+MODES[b]+"\n"+rep;
+   runOnUiThread(()->{accel.setSelection(0);stopService(new Intent(this,EngineService.class));
+    timer.postDelayed(()->{startEngine(GPU_LAYERS[1+b]);benching=false;},3000);
+    new AlertDialog.Builder(this).setTitle("Resultado de la medición").setMessage(msg).setPositiveButton("Vale",null).show();});
+  }).start();
  }
  private JSONObject request(String method,String path,JSONObject body,int timeout)throws Exception{
   HttpURLConnection c=(HttpURLConnection)new URL("http://127.0.0.1:18080"+path).openConnection();
