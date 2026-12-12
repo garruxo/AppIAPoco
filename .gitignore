@@ -1,0 +1,7 @@
+.gradle/
+**/build/
+local.properties
+.native/
+app/src/main/jniLibs/**/*.so
+*.apk
+*.gguf

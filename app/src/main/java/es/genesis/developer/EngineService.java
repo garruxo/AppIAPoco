@@ -1,0 +1,59 @@
+package es.genesis.developer;
+
+import android.app.*;
+import android.content.*;
+import android.os.*;
+import java.io.*;
+import java.util.UUID;
+
+public class EngineService extends Service {
+ static volatile Process process;
+ static volatile String status = "Motor detenido";
+ static final String STOP = "es.genesis.developer.STOP";
+ static final String CHANNEL = "motor-local";
+ private volatile long generation;
+ static String key(Context c) {
+  synchronized (EngineService.class) {
+   SharedPreferences p=c.getSharedPreferences("engine",MODE_PRIVATE);
+   String key=p.getString("key",null);
+   if(key==null){key=UUID.randomUUID().toString().replace("-","");p.edit().putString("key",key).commit();}
+   return key;
+  }
+ }
+ @Override public IBinder onBind(Intent intent){return null;}
+ @Override public void onCreate(){
+  super.onCreate();
+  getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(CHANNEL,"Motor local",NotificationManager.IMPORTANCE_LOW));
+ }
+ @Override public int onStartCommand(Intent intent,int flags,int id){
+  if(intent==null||STOP.equals(intent.getAction())){stopSelf();return START_NOT_STICKY;}
+  PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+  PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,EngineService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+  startForeground(1,new Notification.Builder(this,CHANNEL).setContentTitle("AppIAPoco · IA local").setContentText("Servidor local activo o cargando").setSmallIcon(android.R.drawable.ic_menu_manage).setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,"Detener",stop).build()).build());
+  if(process!=null&&process.isAlive()||"Cargando modelo…".equals(status))return START_NOT_STICKY;
+  final long g=++generation;
+  final String path=intent.getStringExtra("path");
+  final int ctx=intent.getIntExtra("context",4096),threads=intent.getIntExtra("threads",4);
+  status="Cargando modelo…";
+  new Thread(()->{
+   Process p=null;
+   try{
+    File exe=new File(getApplicationInfo().nativeLibraryDir,"libllama-server.so");
+    if(!exe.canExecute())throw new IOException("Motor ARM64 no incluido o no ejecutable");
+    p=new ProcessBuilder(exe.getAbsolutePath(),"-m",path,"--alias","qwen-local","--host","127.0.0.1","--port","18080","--api-key",key(this),"-c",String.valueOf(ctx),"-t",String.valueOf(threads),"--parallel","1","-ngl","0","--reasoning-format","none").redirectErrorStream(true).start();
+    synchronized(this){if(g!=generation){p.destroyForcibly();return;}process=p;status="Motor iniciado · comprobando carga";}
+    try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream()))){
+     String line;while((line=r.readLine())!=null){if(g!=generation)break;if(line.toLowerCase(java.util.Locale.ROOT).contains("error"))status="Motor: "+line.substring(0,Math.min(180,line.length()));}
+    }
+    int exit=p.waitFor();if(g==generation)status="Motor finalizado ("+exit+")";
+   }catch(Exception e){if(g==generation)status="Error: "+e.getMessage();}
+   finally{if(p!=null&&p.isAlive())p.destroyForcibly();if(g==generation){process=null;stopSelf();}}
+  },"llama-engine").start();
+  return START_NOT_STICKY;
+ }
+ @Override public synchronized void onDestroy(){
+  generation++;Process p=process;process=null;if(p!=null)p.destroyForcibly();
+  if(!status.startsWith("Error")&&!status.startsWith("Motor finalizado"))status="Motor detenido";
+  stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
+ }
+}
