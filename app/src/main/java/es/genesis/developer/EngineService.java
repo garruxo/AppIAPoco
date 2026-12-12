@@ -11,6 +11,12 @@ public class EngineService extends Service {
  static volatile Process process;
  static volatile String status = "Motor detenido";
  static volatile boolean vision;
+ static volatile String engine="";
+ static java.util.Set<String> cpuFeatures(){
+  java.util.Set<String> out=new java.util.HashSet<>();
+  try(BufferedReader r=new BufferedReader(new FileReader("/proc/cpuinfo"))){String l;while((l=r.readLine())!=null)if(l.startsWith("Features"))for(String w:l.substring(l.indexOf(':')+1).trim().split("\\s+"))out.add(w);}catch(Exception ignored){}
+  return out;
+ }
  static final String STOP = "es.genesis.developer.STOP";
  static final String CHANNEL = "motor-local";
  private volatile long generation;
@@ -40,16 +46,28 @@ public class EngineService extends Service {
   new Thread(()->{
    Process p=null;
    try{
-    File exe=new File(getApplicationInfo().nativeLibraryDir,"libllama-server.so");
-    if(!exe.canExecute())throw new IOException("Motor ARM64 no incluido o no ejecutable");
-    java.util.List<String> cmd=new java.util.ArrayList<>(java.util.Arrays.asList(exe.getAbsolutePath(),"-m",path,"--alias","qwen-local","--host","127.0.0.1","--port","18080","--api-key",key(this),"-c",String.valueOf(ctx),"-t",String.valueOf(threads),"--parallel","1","-ngl","0","--reasoning-format","none"));
-    if(mmproj!=null){cmd.add("--mmproj");cmd.add(mmproj);}
-    p=new ProcessBuilder(cmd).redirectErrorStream(true).start();
-    synchronized(this){if(g!=generation){p.destroyForcibly();return;}process=p;vision=mmproj!=null;status="Motor iniciado · comprobando carga";}
-    try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream()))){
-     String line;while((line=r.readLine())!=null){if(g!=generation)break;if(line.toLowerCase(java.util.Locale.ROOT).contains("error"))status="Motor: "+line.substring(0,Math.min(180,line.length()));}
+    // Motor optimizado para la CPU del móvil (i8mm > dotprod > básico); si una variante falla por instrucción ilegal, prueba la siguiente.
+    String dir=getApplicationInfo().nativeLibraryDir;java.util.List<String> variants=new java.util.ArrayList<>();
+    java.util.Set<String> f=cpuFeatures();
+    if(f.contains("asimddp")&&f.contains("i8mm"))variants.add("-i8mm");
+    if(f.contains("asimddp"))variants.add("-dotprod");
+    variants.add("");
+    int exit=-1;
+    for(String v:variants){
+     File exe=new File(dir,"libllama-server"+v+".so");
+     if(!exe.canExecute()){if(v.isEmpty())throw new IOException("Motor ARM64 no incluido o no ejecutable");continue;}
+     java.util.List<String> cmd=new java.util.ArrayList<>(java.util.Arrays.asList(exe.getAbsolutePath(),"-m",path,"--alias","qwen-local","--host","127.0.0.1","--port","18080","--api-key",key(this),"-c",String.valueOf(ctx),"-t",String.valueOf(threads),"--parallel","1","-ngl","0","--reasoning-format","none","--cache-reuse","256"));
+     if(mmproj!=null){cmd.add("--mmproj");cmd.add(mmproj);}
+     p=new ProcessBuilder(cmd).redirectErrorStream(true).start();
+     String label=v.isEmpty()?"básico":v.substring(1);
+     synchronized(this){if(g!=generation){p.destroyForcibly();return;}process=p;vision=mmproj!=null;engine=label;status="Motor "+label+" iniciado · cargando";}
+     try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream()))){
+      String line;while((line=r.readLine())!=null){if(g!=generation)break;if(line.toLowerCase(java.util.Locale.ROOT).contains("error"))status="Motor: "+line.substring(0,Math.min(180,line.length()));}
+     }
+     exit=p.waitFor();
+     if(g!=generation||(exit!=132&&exit!=4))break;   // 132 = SIGILL: la CPU no admite esta variante
     }
-    int exit=p.waitFor();if(g==generation)status="Motor finalizado ("+exit+")";
+    if(g==generation)status="Motor finalizado ("+exit+")";
    }catch(Exception e){if(g==generation)status="Error: "+e.getMessage();}
    finally{if(p!=null&&p.isAlive())p.destroyForcibly();if(g==generation){process=null;stopSelf();}}
   },"llama-engine").start();

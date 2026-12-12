@@ -122,6 +122,8 @@ public class MainActivity extends Activity {
   root.addView(text("Hilos de CPU",13,MUTED));threads=choice(new String[]{"2","4","6"},1);
   Switch think=new Switch(this);think.setText("Razonar antes de responder (más lento)");think.setTextColor(TEXT);think.setChecked(prefs().getBoolean("thinking",false));think.setPadding(0,dp(8),0,dp(8));
   think.setOnCheckedChangeListener((v,c)->prefs().edit().putBoolean("thinking",c).apply());root.addView(think);
+  Switch auto=new Switch(this);auto.setText("Iniciar la IA al abrir la app");auto.setTextColor(TEXT);auto.setChecked(prefs().getBoolean("autostart",true));auto.setPadding(0,dp(8),0,dp(8));
+  auto.setOnCheckedChangeListener((v,c)->prefs().edit().putBoolean("autostart",c).apply());root.addView(auto);
   start=button("Iniciar IA local",this::startEngine);root.addView(start);
   stop=button("Detener IA",()->{stopService(new Intent(this,EngineService.class));ready=false;});root.addView(stop);
   state=text("",15,ACCENT);root.addView(state);
@@ -145,8 +147,11 @@ public class MainActivity extends Activity {
   bar.addView(input,new LinearLayout.LayoutParams(0,-2,1));
   sendBtn=roundButton("↑",ACCENT,Color.WHITE,this::send);bar.addView(sendBtn,new LinearLayout.LayoutParams(dp(42),dp(42)));
 
-  newChat();
+  welcome();loadChat();
   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},9);
+  contexts.setSelection(prefs().getInt("ctx",1));threads.setSelection(prefs().getInt("thr",Math.min(2,Math.max(0,Runtime.getRuntime().availableProcessors()/3-1))));
+  boolean running=EngineService.process!=null&&EngineService.process.isAlive();
+  if(prefs().getBoolean("autostart",true)&&gguf(model())&&!running&&!EngineService.status.equals("Cargando modelo…"))startEngine();
   showSettings(!gguf(model()));
   handleShare(getIntent());
   timer.post(tick);
@@ -169,7 +174,7 @@ public class MainActivity extends Activity {
   modelState.setText(busy?"Importando…":dl[0]>=0?dlText[0]:hasModel?String.format(Locale.US,"GGUF disponible · %.2f GiB",model().length()/1073741824.0):"No hay modelo instalado");
   visionState.setText(dl[1]>=0?dlText[1]:hasVision?String.format(Locale.US,"Módulo de visión disponible · %.2f GiB",vision().length()/1073741824.0)+(running&&!EngineService.vision?" · reinicia la IA para usarlo":""):"Sin módulo de visión");
   state.setText(ready?"● IA disponible · comprueba USB en Kali":EngineService.status);
-  status.setText(ready?(EngineService.vision?"● Local · texto, imágenes, vídeo y PDF":"● Local · solo texto"):loading?"Cargando modelo…":"IA detenida · abre Ajustes");
+  status.setText(ready?"● Local · CPU "+EngineService.engine+(EngineService.vision?" · texto, imágenes, vídeo y PDF":" · solo texto"):loading?"Cargando modelo…":"IA detenida · abre Ajustes");
   status.setTextColor(ready?0xff8fbf7f:MUTED);
   boolean free=!busy&&dl[0]<0&&dl[1]<0&&!running&&!loading;
   start.setEnabled(free&&hasModel);download.setEnabled(free);importBtn.setEnabled(free);downloadVision.setEnabled(free);importVision.setEnabled(free);
@@ -214,6 +219,7 @@ public class MainActivity extends Activity {
  }
  private void startEngine(){
   if(!gguf(model())){toast("Instala un modelo primero");return;}ready=false;
+  prefs().edit().putInt("ctx",contexts.getSelectedItemPosition()).putInt("thr",threads.getSelectedItemPosition()).apply();
   Intent i=new Intent(this,EngineService.class).putExtra("path",model().getAbsolutePath()).putExtra("context",Integer.parseInt(contexts.getSelectedItem().toString())).putExtra("threads",Integer.parseInt(threads.getSelectedItem().toString()));
   if(gguf(vision()))i.putExtra("mmproj",vision().getAbsolutePath());
   startForegroundService(i);
@@ -306,7 +312,10 @@ public class MainActivity extends Activity {
 
  // ---------- chat ----------
  private void newChat(){
-  if(chatBusy)return;history.clear();chat.removeAllViews();
+  if(chatBusy)return;history.clear();chatFile().delete();welcome();
+ }
+ private void welcome(){
+  chat.removeAllViews();
   TextView hello=text("¿En qué trabajamos hoy?",26,TEXT);hello.setTypeface(Typeface.SERIF);hello.setGravity(Gravity.CENTER);hello.setPadding(0,dp(80),0,dp(8));chat.addView(hello);
   TextView sub=text("Todo se procesa en este móvil. Pulsa + para adjuntar código, imágenes, vídeos, PDF o cualquier archivo.",14,MUTED);sub.setGravity(Gravity.CENTER);chat.addView(sub);
   chat.setTag("vacio");
@@ -336,11 +345,12 @@ public class MainActivity extends Activity {
   TextView view=text("…",16,TEXT);view.setLineSpacing(0,1.15f);reply.addView(view);scrollDown();
   JSONArray msgs=new JSONArray();
   try{
-   msgs.put(new JSONObject().put("role","system").put("content",systemPrompt(used)));
+   msgs.put(new JSONObject().put("role","system").put("content",SYSTEM));
    for(int i=Math.max(0,history.size()-HISTORY_TURNS);i<history.size();i++)msgs.put(history.get(i));
    JSONObject cur=new JSONObject().put("role","user");
-   if(imgs.isEmpty())cur.put("content",full);
-   else{JSONArray parts=new JSONArray().put(new JSONObject().put("type","text").put("text",full.isEmpty()?"Describe lo adjunto.":full));for(String im:imgs)parts.put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",im)));cur.put("content",parts);}
+   String sent=skillBlock(used)+(full.isEmpty()?"Describe lo adjunto.":full);
+   if(imgs.isEmpty())cur.put("content",sent);
+   else{JSONArray parts=new JSONArray().put(new JSONObject().put("type","text").put("text",sent));for(String im:imgs)parts.put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",im)));cur.put("content",parts);}
    msgs.put(cur);
    String hist=full+(imgs.isEmpty()?"":"\n["+imgs.size()+" imagen(es) vistas en este turno]");
    history.add(new JSONObject().put("role","user").put("content",hist.length()>HISTORY_CHARS?hist.substring(0,HISTORY_CHARS)+"…":hist));
@@ -349,7 +359,7 @@ public class MainActivity extends Activity {
   new Thread(()->stream(msgs,reply,view)).start();
  }
  private void stream(JSONArray msgs,LinearLayout reply,TextView view){
-  HttpURLConnection c=null;StringBuilder sb=new StringBuilder();String error=null;
+  HttpURLConnection c=null;StringBuilder sb=new StringBuilder();String error=null;double speed=0;
   try{
    JSONObject body=new JSONObject().put("model","qwen-local").put("messages",msgs).put("stream",true).put("max_tokens",1024).put("temperature",0.2).put("chat_template_kwargs",new JSONObject().put("enable_thinking",prefs().getBoolean("thinking",false)));
    c=(HttpURLConnection)new URL("http://127.0.0.1:18080/v1/chat/completions").openConnection();live=c;
@@ -363,7 +373,8 @@ public class MainActivity extends Activity {
     String line;long last=0;
     while((line=r.readLine())!=null){
      if(!line.startsWith("data:"))continue;String d=line.substring(5).trim();if(d.equals("[DONE]"))break;
-     JSONArray ch=new JSONObject(d).optJSONArray("choices");if(ch==null||ch.length()==0)continue;
+     JSONObject obj=new JSONObject(d);JSONObject tm=obj.optJSONObject("timings");if(tm!=null)speed=tm.optDouble("predicted_per_second",speed);
+     JSONArray ch=obj.optJSONArray("choices");if(ch==null||ch.length()==0)continue;
      JSONObject delta=ch.getJSONObject(0).optJSONObject("delta");if(delta==null||delta.isNull("content"))continue;
      sb.append(delta.getString("content"));if(sb.length()>200000)break;
      long now=SystemClock.uptimeMillis();if(now-last>120){last=now;String s=sb.toString();runOnUiThread(()->{view.setText(s);scrollDown();});}
@@ -371,19 +382,39 @@ public class MainActivity extends Activity {
    }
   }catch(Exception e){error=cancelled?"detenido por ti":e.getMessage();}
   finally{if(c!=null)c.disconnect();live=null;}
-  String s=sb.toString(),err=error;
+  String s=sb.toString(),err=error;final double tps=speed;
   runOnUiThread(()->{
    reply.removeAllViews();render(reply,s.isEmpty()&&err==null?"Sin respuesta de texto":s);
    if(err!=null){TextView t=text((s.isEmpty()?"":"⚠ ")+"Error: "+err,13,ACCENT);reply.addView(t);}
    if(!s.isEmpty()){
     try{String h=s.replaceAll("(?s)<think>.*?</think>","").trim();history.add(new JSONObject().put("role","assistant").put("content",h.length()>HISTORY_CHARS?h.substring(0,HISTORY_CHARS)+"…":h));}catch(JSONException ignored){}
-    LinearLayout acts=new LinearLayout(this);
-    acts.addView(flat("Copiar",MUTED,()->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Respuesta",s));toast("Copiado");}));
-    acts.addView(flat("Compartir",MUTED,()->startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,s),"Compartir respuesta"))));
-    reply.addView(acts);
+    addActions(reply,s,tps);
    }else if(!history.isEmpty())history.remove(history.size()-1);
+   saveChat();
    chatBusy=false;refresh();scrollDown();
   });
+ }
+
+ private void addActions(LinearLayout reply,String s,double tps){
+  LinearLayout acts=new LinearLayout(this);acts.setGravity(Gravity.CENTER_VERTICAL);
+  acts.addView(flat("Copiar",MUTED,()->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Respuesta",s));toast("Copiado");}));
+  acts.addView(flat("Compartir",MUTED,()->startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,s),"Compartir respuesta"))));
+  if(tps>0)acts.addView(text(String.format(Locale.US,"  %.1f tok/s",tps),12,MUTED));
+  reply.addView(acts);
+ }
+ // ---------- chat guardado en el móvil: sobrevive al cerrar la app ----------
+ private File chatFile(){return new File(getFilesDir(),"chat.json");}
+ private void saveChat(){
+  JSONArray a=new JSONArray();for(JSONObject m:history)a.put(m);String data=a.toString();
+  new Thread(()->{File tmp=new File(getFilesDir(),"chat.json.tmp");try(OutputStream o=new FileOutputStream(tmp)){o.write(data.getBytes(StandardCharsets.UTF_8));}catch(IOException e){return;}tmp.renameTo(chatFile());}).start();
+ }
+ private void loadChat(){
+  try{JSONArray a=new JSONArray(new String(java.nio.file.Files.readAllBytes(chatFile().toPath()),StandardCharsets.UTF_8));
+   for(int i=0;i<a.length();i++){JSONObject m=a.getJSONObject(i);String c=m.optString("content");history.add(m);
+    if("user".equals(m.optString("role")))addUser(c,new ArrayList<>());
+    else{LinearLayout reply=new LinearLayout(this);reply.setOrientation(1);reply.setPadding(0,dp(8),0,dp(4));chat.addView(reply);render(reply,c);addActions(reply,c,0);}}
+   scrollDown();
+  }catch(Exception ignored){}
  }
 
  // ---------- skills locales: instrucciones reutilizables guardadas en el móvil ----------
@@ -420,9 +451,9 @@ public class MainActivity extends Activity {
   }
   return out;
  }
- private String systemPrompt(List<Skill> used){
-  if(used.isEmpty())return SYSTEM;StringBuilder b=new StringBuilder(SYSTEM).append("\n\nSigue estas skills cuando apliquen:");
-  for(Skill k:used)b.append("\n\n## ").append(k.name).append("\n").append(k.body);return b.toString();
+ private String skillBlock(List<Skill> used){
+  if(used.isEmpty())return "";StringBuilder b=new StringBuilder("[Sigue estas skills cuando apliquen]");
+  for(Skill k:used)b.append("\n\n## ").append(k.name).append("\n").append(k.body);return b.append("\n\n[Mensaje]\n").toString();
  }
  private void skillsMenu(){
   List<Skill> ks=skills();java.util.Set<String> on=new java.util.HashSet<>(prefs().getStringSet("skillsOn",new java.util.HashSet<>()));

@@ -7,7 +7,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -59,7 +59,7 @@ jobs:
       - name: Comprobar paquete y firma
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
-          unzip -l "$APK" | grep 'lib/arm64-v8a/libllama-server.so'
+          for v in '' -dotprod -i8mm; do unzip -l "$APK" | grep "lib/arm64-v8a/libllama-server$v.so"; done
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
           cp "$APK" AppIAPoco-arm64.apk
           sha256sum AppIAPoco-arm64.apk > SHA256SUMS.txt
