@@ -2,7 +2,8 @@ package es.genesis.developer;
 
 import android.app.*;
 import android.content.*;
-import android.os.*;
+import android.os.IBinder;
+import java.lang.Process;
 import java.io.*;
 import java.util.UUID;
 
