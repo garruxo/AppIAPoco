@@ -117,10 +117,26 @@ public class MainActivity extends Activity {
  }
  private void ask(){
   String p=prompt.getText().toString().trim();if(p.isEmpty()||!ready||chatBusy)return;chatBusy=true;answer.setText("Generando respuesta local…");
-  new Thread(()->{try{
+  new Thread(()->{HttpURLConnection c=null;StringBuilder sb=new StringBuilder();try{
    JSONArray a=new JSONArray().put(new JSONObject().put("role","system").put("content","Eres un asistente de programación. Responde en español y no inventes resultados de pruebas.")).put(new JSONObject().put("role","user").put("content",p));
-   JSONObject body=new JSONObject().put("model","qwen-local").put("messages",a).put("stream",false).put("max_tokens",768).put("temperature",0.2);
-   JSONObject result=request("POST","/v1/chat/completions",body,600000);String s=result.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content","Sin respuesta de texto");runOnUiThread(()->answer.setText(s));
-  }catch(Exception e){runOnUiThread(()->answer.setText("Error: "+e.getMessage()));}finally{chatBusy=false;}}).start();
+   JSONObject body=new JSONObject().put("model","qwen-local").put("messages",a).put("stream",true).put("max_tokens",768).put("temperature",0.2);
+   c=(HttpURLConnection)new URL("http://127.0.0.1:18080/v1/chat/completions").openConnection();
+   c.setRequestMethod("POST");c.setConnectTimeout(3000);c.setReadTimeout(600000);c.setDoOutput(true);
+   c.setRequestProperty("Authorization","Bearer "+EngineService.key(this));c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("Accept","text/event-stream");
+   try(OutputStream o=c.getOutputStream()){o.write(body.toString().getBytes(StandardCharsets.UTF_8));}
+   int code=c.getResponseCode();if(code!=200)throw new IOException("HTTP "+code);
+   try(BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),StandardCharsets.UTF_8))){
+    String line;long last=0;
+    while((line=r.readLine())!=null){
+     if(!line.startsWith("data:"))continue;String d=line.substring(5).trim();if(d.equals("[DONE]"))break;
+     JSONArray ch=new JSONObject(d).optJSONArray("choices");if(ch==null||ch.length()==0)continue;
+     JSONObject delta=ch.getJSONObject(0).optJSONObject("delta");if(delta==null||delta.isNull("content"))continue;
+     sb.append(delta.getString("content"));if(sb.length()>200000)break;
+     long now=SystemClock.uptimeMillis();if(now-last>150){last=now;String s=sb.toString();runOnUiThread(()->answer.setText(s));}
+    }
+   }
+   String s=sb.length()>0?sb.toString():"Sin respuesta de texto";runOnUiThread(()->answer.setText(s));
+  }catch(Exception e){String part=sb.toString();runOnUiThread(()->answer.setText((part.isEmpty()?"":part+"\n\n")+"Error: "+e.getMessage()));}
+  finally{if(c!=null)c.disconnect();chatBusy=false;}}).start();
  }
 }
