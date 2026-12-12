@@ -10,6 +10,7 @@ import java.util.UUID;
 public class EngineService extends Service {
  static volatile Process process;
  static volatile String status = "Motor detenido";
+ static volatile boolean vision;
  static final String STOP = "es.genesis.developer.STOP";
  static final String CHANNEL = "motor-local";
  private volatile long generation;
@@ -33,7 +34,7 @@ public class EngineService extends Service {
   startForeground(1,new Notification.Builder(this,CHANNEL).setContentTitle("AppIAPoco · IA local").setContentText("Servidor local activo o cargando").setSmallIcon(android.R.drawable.ic_menu_manage).setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,"Detener",stop).build()).build());
   if(process!=null&&process.isAlive()||"Cargando modelo…".equals(status))return START_NOT_STICKY;
   final long g=++generation;
-  final String path=intent.getStringExtra("path");
+  final String path=intent.getStringExtra("path"),mmproj=intent.getStringExtra("mmproj");
   final int ctx=intent.getIntExtra("context",4096),threads=intent.getIntExtra("threads",4);
   status="Cargando modelo…";
   new Thread(()->{
@@ -41,8 +42,10 @@ public class EngineService extends Service {
    try{
     File exe=new File(getApplicationInfo().nativeLibraryDir,"libllama-server.so");
     if(!exe.canExecute())throw new IOException("Motor ARM64 no incluido o no ejecutable");
-    p=new ProcessBuilder(exe.getAbsolutePath(),"-m",path,"--alias","qwen-local","--host","127.0.0.1","--port","18080","--api-key",key(this),"-c",String.valueOf(ctx),"-t",String.valueOf(threads),"--parallel","1","-ngl","0","--reasoning-format","none").redirectErrorStream(true).start();
-    synchronized(this){if(g!=generation){p.destroyForcibly();return;}process=p;status="Motor iniciado · comprobando carga";}
+    java.util.List<String> cmd=new java.util.ArrayList<>(java.util.Arrays.asList(exe.getAbsolutePath(),"-m",path,"--alias","qwen-local","--host","127.0.0.1","--port","18080","--api-key",key(this),"-c",String.valueOf(ctx),"-t",String.valueOf(threads),"--parallel","1","-ngl","0","--reasoning-format","none"));
+    if(mmproj!=null){cmd.add("--mmproj");cmd.add(mmproj);}
+    p=new ProcessBuilder(cmd).redirectErrorStream(true).start();
+    synchronized(this){if(g!=generation){p.destroyForcibly();return;}process=p;vision=mmproj!=null;status="Motor iniciado · comprobando carga";}
     try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream()))){
      String line;while((line=r.readLine())!=null){if(g!=generation)break;if(line.toLowerCase(java.util.Locale.ROOT).contains("error"))status="Motor: "+line.substring(0,Math.min(180,line.length()));}
     }
@@ -53,7 +56,7 @@ public class EngineService extends Service {
   return START_NOT_STICKY;
  }
  @Override public synchronized void onDestroy(){
-  generation++;Process p=process;process=null;if(p!=null)p.destroyForcibly();
+  generation++;Process p=process;process=null;vision=false;if(p!=null)p.destroyForcibly();
   if(!status.startsWith("Error")&&!status.startsWith("Motor finalizado"))status="Motor detenido";
   stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
  }
