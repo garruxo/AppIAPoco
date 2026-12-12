@@ -42,7 +42,19 @@ jobs:
           for script in scripts/build-native.sh kali/instalar.sh kali/genesis-developer; do bash -n "$script"; done
       - name: Motor nativo
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash scripts/build-native.sh
+      - name: Firma fija
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [[ -n "${KEYSTORE_B64:-}" ]]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/appiapoco.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/appiapoco.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Sin secreto KEYSTORE_B64: firma debug aleatoria, habrá que desinstalar para actualizar"
+          fi
       - name: Compilar APK
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: gradle --no-daemon :app:assembleDebug
       - name: Comprobar paquete y firma
         run: |

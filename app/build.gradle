@@ -6,10 +6,23 @@ android {
   applicationId 'es.genesis.developer'
   minSdk 26
   targetSdk 35
-  versionCode 1
-  versionName '1.0-alpha'
+  // Cada compilación de GitHub sube el número de versión: Android acepta la actualización encima.
+  versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
+  versionName '1.0-alpha.' + (System.getenv('GITHUB_RUN_NUMBER') ?: 'local')
   ndk { abiFilters 'arm64-v8a' }
  }
+ // Firma fija (secretos KEYSTORE_B64 y KEYSTORE_PASS en GitHub): misma firma en cada build, se actualiza sin desinstalar.
+ signingConfigs {
+  fija {
+   if (System.getenv('KEYSTORE_FILE')) {
+    storeFile file(System.getenv('KEYSTORE_FILE'))
+    storePassword System.getenv('KEYSTORE_PASS')
+    keyAlias 'appiapoco'
+    keyPassword System.getenv('KEYSTORE_PASS')
+   }
+  }
+ }
+ buildTypes { debug { if (System.getenv('KEYSTORE_FILE')) signingConfig signingConfigs.fija } }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += ['**/libllama-server.so'] } }
 }

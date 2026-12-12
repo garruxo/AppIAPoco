@@ -39,7 +39,7 @@ public class MainActivity extends Activity {
  private static final String SYSTEM="Eres un asistente de programación local. Responde en español, con claridad, y no inventes resultados de pruebas ni el contenido de archivos que no puedas ver.";
  // Paleta oscura cálida (estilo Claude)
  private static final int BG=0xff262624,SURFACE=0xff30302e,BUBBLE=0xff3d3d3a,TEXT=0xfff5f4ee,MUTED=0xffa6a39a,ACCENT=0xffd97757,CODE=0xff1a1a19;
- private static final int PICK_MODEL=42,PICK_VISION=43,PICK_FILES=44;
+ private static final int PICK_MODEL=42,PICK_VISION=43,PICK_FILES=44,PICK_SKILL=45;
  private static final String[] DL_PREF={"download","downloadVision"};
  private static final int TEXT_LIMIT=16384,HISTORY_TURNS=6,HISTORY_CHARS=4000;
 
@@ -99,6 +99,7 @@ public class MainActivity extends Activity {
   TextView title=text("AppIAPoco",20,TEXT);title.setTypeface(Typeface.SERIF);title.setPadding(0,0,0,0);titles.addView(title);
   status=text("",12,MUTED);status.setPadding(0,0,0,0);titles.addView(status);
   top.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
+  top.addView(flat("Skills",TEXT,this::skillsMenu));
   top.addView(flat("Nuevo chat",TEXT,this::newChat));
   top.addView(flat("Ajustes",TEXT,()->showSettings(settingsScroll.getVisibility()!=View.VISIBLE)));
   screen.addView(top);
@@ -119,6 +120,8 @@ public class MainActivity extends Activity {
   cancelDownload=button("Cancelar descargas",this::cancelDownloads);root.addView(cancelDownload);
   label("03 · Rendimiento");root.addView(text("Ventana de contexto (tokens)",13,MUTED));contexts=choice(new String[]{"2048","4096","8192"},1);
   root.addView(text("Hilos de CPU",13,MUTED));threads=choice(new String[]{"2","4","6"},1);
+  Switch think=new Switch(this);think.setText("Razonar antes de responder (más lento)");think.setTextColor(TEXT);think.setChecked(prefs().getBoolean("thinking",false));think.setPadding(0,dp(8),0,dp(8));
+  think.setOnCheckedChangeListener((v,c)->prefs().edit().putBoolean("thinking",c).apply());root.addView(think);
   start=button("Iniciar IA local",this::startEngine);root.addView(start);
   stop=button("Detener IA",()->{stopService(new Intent(this,EngineService.class));ready=false;});root.addView(stop);
   state=text("",15,ACCENT);root.addView(state);
@@ -200,6 +203,7 @@ public class MainActivity extends Activity {
  @Override protected void onActivityResult(int code,int result,Intent data){
   super.onActivityResult(code,result,data);if(result!=RESULT_OK||data==null)return;
   if(code==PICK_FILES){List<Uri> us=new ArrayList<>();if(data.getClipData()!=null)for(int i=0;i<data.getClipData().getItemCount();i++)us.add(data.getClipData().getItemAt(i).getUri());else if(data.getData()!=null)us.add(data.getData());addUris(us);return;}
+  if(code==PICK_SKILL){Uri u=data.getData();new Thread(()->{try{String t=readText(u);if(t==null)throw new IOException("no es texto");Skill k=parseSkill(t,null);if(!t.startsWith("---"))k.name=name(u).replaceAll("\\.[^.]*$","");runOnUiThread(()->editSkill(null,k.name,k.desc,k.body));}catch(Exception e){runOnUiThread(()->toast("No se pudo importar: "+e.getMessage()));}}).start();return;}
   if(code!=PICK_MODEL&&code!=PICK_VISION)return;
   Uri uri=data.getData();File dest=code==PICK_MODEL?model():vision();busy=true;
   new Thread(()->{File tmp=new File(modelDir,"import.part");
@@ -325,12 +329,14 @@ public class MainActivity extends Activity {
   for(Att a:atts){txt.append("\n\n[").append(a.note).append("]");if(a.text!=null)txt.append("\n```\n").append(a.text).append("\n```");if(EngineService.vision)imgs.addAll(a.images);else dropped+=a.images.size();}
   if(dropped>0){txt.append("\n\n[").append(dropped).append(" imagen(es) no analizadas: falta el módulo de visión]");toast("Para ver imágenes, instala el módulo de visión en Ajustes y reinicia la IA");}
   String full=txt.toString().trim();
+  List<Skill> used=selectSkills(p);
   addUser(p,atts);
+  if(!used.isEmpty()){StringBuilder n=new StringBuilder("Skills: ");for(Skill k:used)n.append(k==used.get(0)?"":", ").append(k.name);TextView t=text(n.toString(),12,MUTED);t.setGravity(Gravity.END);chat.addView(t,new LinearLayout.LayoutParams(-1,-2));}
   LinearLayout reply=new LinearLayout(this);reply.setOrientation(1);reply.setPadding(0,dp(8),0,dp(4));chat.addView(reply);
   TextView view=text("…",16,TEXT);view.setLineSpacing(0,1.15f);reply.addView(view);scrollDown();
   JSONArray msgs=new JSONArray();
   try{
-   msgs.put(new JSONObject().put("role","system").put("content",SYSTEM));
+   msgs.put(new JSONObject().put("role","system").put("content",systemPrompt(used)));
    for(int i=Math.max(0,history.size()-HISTORY_TURNS);i<history.size();i++)msgs.put(history.get(i));
    JSONObject cur=new JSONObject().put("role","user");
    if(imgs.isEmpty())cur.put("content",full);
@@ -345,7 +351,7 @@ public class MainActivity extends Activity {
  private void stream(JSONArray msgs,LinearLayout reply,TextView view){
   HttpURLConnection c=null;StringBuilder sb=new StringBuilder();String error=null;
   try{
-   JSONObject body=new JSONObject().put("model","qwen-local").put("messages",msgs).put("stream",true).put("max_tokens",1024).put("temperature",0.2);
+   JSONObject body=new JSONObject().put("model","qwen-local").put("messages",msgs).put("stream",true).put("max_tokens",1024).put("temperature",0.2).put("chat_template_kwargs",new JSONObject().put("enable_thinking",prefs().getBoolean("thinking",false)));
    c=(HttpURLConnection)new URL("http://127.0.0.1:18080/v1/chat/completions").openConnection();live=c;
    c.setRequestMethod("POST");c.setConnectTimeout(3000);c.setReadTimeout(600000);c.setDoOutput(true);
    c.setRequestProperty("Authorization","Bearer "+EngineService.key(this));c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("Accept","text/event-stream");
@@ -378,6 +384,94 @@ public class MainActivity extends Activity {
    }else if(!history.isEmpty())history.remove(history.size()-1);
    chatBusy=false;refresh();scrollDown();
   });
+ }
+
+ // ---------- skills locales: instrucciones reutilizables guardadas en el móvil ----------
+ private static class Skill{String name,desc,body;File file;}
+ private SharedPreferences prefs(){return getSharedPreferences("app",MODE_PRIVATE);}
+ private File skillDir(){File d=new File(getFilesDir(),"skills");d.mkdirs();return d;}
+ private List<Skill> skills(){
+  List<Skill> out=new ArrayList<>();File[] fs=skillDir().listFiles((d,n)->n.endsWith(".md"));if(fs==null)return out;java.util.Arrays.sort(fs);
+  for(File f:fs)try{out.add(parseSkill(new String(java.nio.file.Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8),f));}catch(Exception ignored){}
+  return out;
+ }
+ private static Skill parseSkill(String s,File f){
+  Skill k=new Skill();k.file=f;k.body=s.trim();k.desc="";k.name=f==null?"skill":f.getName().replaceAll("\\.md$","");
+  if(s.startsWith("---")){int e=s.indexOf("\n---",3);if(e>0){
+   for(String l:s.substring(3,e).split("\n")){int c=l.indexOf(':');if(c<0)continue;String key=l.substring(0,c).trim(),v=l.substring(c+1).trim().replaceAll("^[\"']|[\"']$","");if(key.equals("name")&&!v.isEmpty())k.name=v;if(key.equals("description"))k.desc=v;}
+   int b=s.indexOf('\n',e+4);k.body=b<0?"":s.substring(b+1).trim();}}
+  return k;
+ }
+ private void saveSkill(Skill old,String name,String desc,String body){
+  String slug=name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9áéíóúñü]+","-").replaceAll("^-|-$","");if(slug.isEmpty())slug="skill";
+  File f=new File(skillDir(),slug+".md");
+  try(Writer w=new OutputStreamWriter(new FileOutputStream(f),StandardCharsets.UTF_8)){w.write("---\nname: "+name.replace("\n"," ")+"\ndescription: "+desc.replace("\n"," ")+"\n---\n"+body.trim()+"\n");}
+  catch(IOException e){toast(e.toString());return;}
+  if(old!=null&&old.file!=null&&!old.file.equals(f))old.file.delete();
+  toast("Skill guardada");
+ }
+ private List<Skill> selectSkills(String prompt){
+  java.util.Set<String> on=prefs().getStringSet("skillsOn",new java.util.HashSet<>());boolean auto=prefs().getBoolean("skillsAuto",true);
+  String low=prompt.toLowerCase(Locale.ROOT);List<Skill> out=new ArrayList<>();int autos=0,chars=0;
+  for(Skill k:skills()){
+   boolean pick=on.contains(k.name);
+   if(!pick&&auto&&autos<3)for(String w:(k.name+" "+k.desc).toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+"))if(w.length()>=5&&low.contains(w)){pick=true;autos++;break;}
+   if(pick&&chars+k.body.length()<=6000){out.add(k);chars+=k.body.length();}
+  }
+  return out;
+ }
+ private String systemPrompt(List<Skill> used){
+  if(used.isEmpty())return SYSTEM;StringBuilder b=new StringBuilder(SYSTEM).append("\n\nSigue estas skills cuando apliquen:");
+  for(Skill k:used)b.append("\n\n## ").append(k.name).append("\n").append(k.body);return b.toString();
+ }
+ private void skillsMenu(){
+  List<Skill> ks=skills();java.util.Set<String> on=new java.util.HashSet<>(prefs().getStringSet("skillsOn",new java.util.HashSet<>()));
+  String[] names=new String[ks.size()];boolean[] checked=new boolean[ks.size()];
+  for(int i=0;i<ks.size();i++){Skill k=ks.get(i);names[i]=k.name+(k.desc.isEmpty()?"":" — "+k.desc);checked[i]=on.contains(k.name);}
+  AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle("Skills · marcadas = siempre activas");
+  if(ks.isEmpty())b.setMessage("Aún no hay skills. Crea una, impórtala (.md) o deja que la IA la cree a partir del chat.");
+  else b.setMultiChoiceItems(names,checked,(d,w,c)->{if(c)on.add(ks.get(w).name);else on.remove(ks.get(w).name);});
+  b.setPositiveButton("Listo",(d,w)->prefs().edit().putStringSet("skillsOn",on).apply());
+  b.setNeutralButton("Gestionar",(d,w)->{prefs().edit().putStringSet("skillsOn",on).apply();skillsManage(ks);});
+  b.show();
+ }
+ private void skillsManage(List<Skill> ks){
+  boolean auto=prefs().getBoolean("skillsAuto",true);
+  List<String> o=new ArrayList<>();o.add("＋ Nueva skill");o.add("✨ Que la IA cree una skill desde este chat");o.add("📥 Importar skill (.md)");o.add((auto?"☑":"☐")+" Usar skills automáticamente según el mensaje");
+  for(Skill k:ks)o.add("✎ "+k.name);
+  new AlertDialog.Builder(this).setTitle("Gestionar skills").setItems(o.toArray(new String[0]),(d,w)->{
+   if(w==0)editSkill(null,"","","");else if(w==1)skillFromChat();else if(w==2)pickOne(PICK_SKILL);
+   else if(w==3){prefs().edit().putBoolean("skillsAuto",!auto).apply();toast(!auto?"Selección automática activada":"Selección automática desactivada");}
+   else{Skill k=ks.get(w-4);editSkill(k,k.name,k.desc,k.body);}
+  }).show();
+ }
+ private void editSkill(Skill old,String name,String desc,String body){
+  LinearLayout f=new LinearLayout(this);f.setOrientation(1);f.setPadding(dp(20),dp(8),dp(20),0);
+  EditText n=new EditText(this);n.setHint("Nombre");n.setSingleLine(true);n.setText(name);f.addView(n);
+  EditText de=new EditText(this);de.setHint("Cuándo usarla (palabras clave)");de.setText(desc);f.addView(de);
+  EditText bo=new EditText(this);bo.setHint("Instrucciones para la IA");bo.setMinLines(6);bo.setGravity(Gravity.TOP);bo.setText(body);f.addView(bo);
+  ScrollView sv=new ScrollView(this);sv.addView(f);
+  AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle(old==null?"Nueva skill":"Editar skill").setView(sv).setNegativeButton("Cancelar",null)
+   .setPositiveButton("Guardar",(d,w)->{String nn=n.getText().toString().trim(),bb=bo.getText().toString().trim();if(nn.isEmpty()||bb.isEmpty()){toast("Falta nombre o instrucciones");return;}saveSkill(old,nn,de.getText().toString().trim(),bb);});
+  if(old!=null)b.setNeutralButton("Borrar",(d,w)->{if(old.file!=null&&old.file.delete())toast("Skill borrada");});
+  b.show();
+ }
+ private void skillFromChat(){
+  if(history.isEmpty()){toast("Primero conversa: la skill se crea a partir del chat");return;}
+  if(!ready||chatBusy){toast("La IA debe estar lista y libre");return;}
+  StringBuilder t=new StringBuilder();for(JSONObject m:history)t.append(m.optString("role")).append(": ").append(m.optString("content")).append("\n\n");
+  String transcript=t.length()>8000?t.substring(t.length()-8000):t.toString();
+  chatBusy=true;refresh();toast("La IA está creando la skill…");
+  new Thread(()->{try{
+   JSONArray msgs=new JSONArray().put(new JSONObject().put("role","system").put("content","Convierte la conversación en una skill reutilizable: instrucciones concisas y generales para repetir esa tarea en el futuro, sin datos personales. Responde solo con JSON: {\"name\":\"nombre corto\",\"description\":\"cuándo usarla, con palabras clave\",\"instructions\":\"pasos en español\"}."))
+    .put(new JSONObject().put("role","user").put("content",transcript));
+   JSONObject body=new JSONObject().put("model","qwen-local").put("messages",msgs).put("stream",false).put("max_tokens",900).put("temperature",0.2).put("response_format",new JSONObject().put("type","json_object")).put("chat_template_kwargs",new JSONObject().put("enable_thinking",false));
+   String c=request("POST","/v1/chat/completions",body,600000).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content","");
+   int a=c.indexOf('{'),z=c.lastIndexOf('}');if(a<0||z<a)throw new IOException("la IA no devolvió una skill válida");
+   JSONObject j=new JSONObject(c.substring(a,z+1));
+   runOnUiThread(()->editSkill(null,j.optString("name","Nueva skill"),j.optString("description",""),j.optString("instructions","")));
+  }catch(Exception e){runOnUiThread(()->toast("No se pudo crear la skill: "+e.getMessage()));}
+  finally{chatBusy=false;runOnUiThread(this::refresh);}}).start();
  }
 
  // ---------- Markdown básico: bloques de código, **negrita**, `código` y razonamiento ----------
